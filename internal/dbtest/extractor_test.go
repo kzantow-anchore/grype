@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/google/go-cmp/cmp"
+	"github.com/ncruces/go-sqlite3/gormlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -221,7 +221,7 @@ func createTestDB(t *testing.T, dbPath string) *gorm.DB {
 	t.Helper()
 
 	connStr := "file:" + dbPath + "?cache=shared"
-	db, err := gorm.Open(sqlite.Open(connStr), &gorm.Config{Logger: logger.Discard})
+	db, err := gorm.Open(gormlite.Open(connStr), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
 	// windows can't remove the temp dir while the db is open
 	t.Cleanup(func() {

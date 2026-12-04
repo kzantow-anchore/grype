@@ -3,17 +3,14 @@ package v6
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
+	"github.com/anchore/grype/grype/db/internal/gormadapter"
 	"github.com/anchore/grype/internal/log"
 )
-
-// maxBlobIDsPerQuery bounds the number of bind parameters under SQLite's SQLITE_MAX_VARIABLE_NUMBER (32766)
-const maxBlobIDsPerQuery = 1000
 
 type blobable interface {
 	getBlobID() ID
@@ -77,13 +74,9 @@ func (s *blobStore) getBlobValues(ids ...ID) ([]Blob, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	blobs := make([]Blob, 0, len(ids))
-	for batchIDs := range slices.Chunk(ids, maxBlobIDsPerQuery) {
-		var batchBlobs []Blob
-		if err := s.db.Where("id IN ?", batchIDs).Find(&batchBlobs).Error; err != nil {
-			return nil, fmt.Errorf("failed to get blob values: %w", err)
-		}
-		blobs = append(blobs, batchBlobs...)
+	var blobs []Blob
+	if err := s.db.Where("id IN array(?)", gormadapter.Array(ids)).Find(&blobs).Error; err != nil {
+		return nil, fmt.Errorf("failed to get blob values: %w", err)
 	}
 	return blobs, nil
 }

@@ -246,43 +246,36 @@ func getPackages[T packageHandleStore]( //nolint:funlen
 	query = s.handlePreload(query, *config)
 
 	var models []T
-	var results []T
+	if err := query.Order(primaryKeyOrder).Find(&models).Error; err != nil {
+		return nil, fmt.Errorf("unable to fetch package records: %w", err)
+	}
+	count = len(models)
 
-	if err := query.FindInBatches(&results, batchSize, func(_ *gorm.DB, _ int) error {
-		if config.PreloadBlob {
-			var blobs []blobable
-			for _, r := range results {
-				blobs = append(blobs, any(r).(blobable))
-			}
-			if err := s.blobStore.attachBlobValue(blobs...); err != nil {
-				return fmt.Errorf("unable to attach package blobs: %w", err)
+	if config.PreloadBlob {
+		var blobs []blobable
+		for _, r := range models {
+			blobs = append(blobs, any(r).(blobable))
+		}
+		if err := s.blobStore.attachBlobValue(blobs...); err != nil {
+			return nil, fmt.Errorf("unable to attach package blobs: %w", err)
+		}
+	}
+
+	if config.PreloadVulnerability {
+		var vulns []blobable
+		for _, r := range models {
+			ph := any(r).(packageHandleAccessor).getPackageHandle()
+			if ph.Vulnerability != nil {
+				vulns = append(vulns, ph.Vulnerability)
 			}
 		}
-
-		if config.PreloadVulnerability {
-			var vulns []blobable
-			for _, r := range results {
-				ph := any(r).(packageHandleAccessor).getPackageHandle()
-				if ph.Vulnerability != nil {
-					vulns = append(vulns, ph.Vulnerability)
-				}
-			}
-			if err := s.blobStore.attachBlobValue(vulns...); err != nil {
-				return fmt.Errorf("unable to attach vulnerability blob: %w", err)
-			}
+		if err := s.blobStore.attachBlobValue(vulns...); err != nil {
+			return nil, fmt.Errorf("unable to attach vulnerability blob: %w", err)
 		}
+	}
 
-		models = append(models, results...)
-
-		count += len(results)
-
-		if config.Limit > 0 && len(models) >= config.Limit {
-			return ErrLimitReached
-		}
-
-		return nil
-	}).Error; err != nil {
-		return models, fmt.Errorf("unable to fetch package records: %w", err)
+	if config.Limit > 0 && len(models) >= config.Limit {
+		return models, fmt.Errorf("unable to fetch package records: %w", ErrLimitReached)
 	}
 
 	return models, nil
@@ -414,28 +407,26 @@ func (s *packageStore) applyPackageAlias(d *PackageSpecifier) error {
 }
 
 func (s *packageStore) handlePreload(query *gorm.DB, config GetPackageOptions) *gorm.DB {
-	var limitArgs []any
+	// the limit applies to the records returned, not to the related records preloaded for them (preloads run once for
+	// all returned records, so limiting them would drop related records)
 	if config.Limit > 0 {
 		query = query.Limit(config.Limit)
-		limitArgs = append(limitArgs, func(db *gorm.DB) *gorm.DB {
-			return db.Limit(config.Limit)
-		})
 	}
 
 	if config.PreloadPackage {
-		query = query.Preload("Package", limitArgs...)
+		query = query.Preload("Package")
 
 		if config.PreloadPackageCPEs {
-			query = query.Preload("Package.CPEs", limitArgs...)
+			query = query.Preload("Package.CPEs")
 		}
 	}
 
 	if config.PreloadVulnerability {
-		query = query.Preload("Vulnerability", limitArgs...).Preload("Vulnerability.Provider", limitArgs...)
+		query = query.Preload("Vulnerability").Preload("Vulnerability.Provider")
 	}
 
 	if config.PreloadOS {
-		query = query.Preload("OperatingSystem", limitArgs...)
+		query = query.Preload("OperatingSystem")
 	}
 
 	return query

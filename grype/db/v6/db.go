@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/anchore/grype/grype/db/internal/gormadapter"
 	"github.com/anchore/grype/grype/vulnerability"
@@ -68,12 +69,12 @@ const (
 const (
 	VulnerabilityDBFileName = "vulnerability.db"
 
-	// batchSize affects how many records are fetched at a time from the DB. Note: when using preload, row entries
-	// for related records may convey as parameters in a "WHERE x in (...)" which can lead to a large number of
-	// parameters in the query -- if above 999 then this will result in an error for sqlite. For this reason we
-	// try to keep this value well below 999.
+	// batchSize affects how many records are fetched at a time from the DB (when paging through results).
 	batchSize = 300
 )
+
+// primaryKeyOrder orders query results by the primary key of the destination model, for a stable result order.
+var primaryKeyOrder = clause.OrderByColumn{Column: clause.Column{Table: clause.CurrentTable, Name: clause.PrimaryKey}}
 
 var ErrDBCapabilityNotSupported = fmt.Errorf("capability not supported by DB")
 

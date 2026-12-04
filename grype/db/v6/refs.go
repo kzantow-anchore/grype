@@ -4,6 +4,8 @@ import (
 	"slices"
 
 	"gorm.io/gorm"
+
+	"github.com/anchore/grype/grype/db/internal/gormadapter"
 )
 
 type ref[ID, T any] struct {
@@ -40,7 +42,7 @@ func fillRefs[T, R any](reader Reader, handles []*T, getRef refProvider[T, R], r
 
 	// load a map with all id -> ref results
 	var values []R
-	tx := reader.(lowLevelReader).GetDB().Where("id IN (?)", ids)
+	tx := reader.(lowLevelReader).GetDB().Where("id IN array(?)", gormadapter.Array(ids))
 	err := tx.Find(&values).Error
 	if err != nil {
 		return err

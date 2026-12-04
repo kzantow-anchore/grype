@@ -7,10 +7,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/glebarez/sqlite"
+	"github.com/ncruces/go-sqlite3/driver"
+	"github.com/ncruces/go-sqlite3/ext/array"
+	"github.com/ncruces/go-sqlite3/gormlite"
 	"gorm.io/gorm"
 
 	"github.com/anchore/grype/internal/log"
+	_ "github.com/anchore/grype/internal/sqlitedriver" // register the "sqlite" database/sql driver name
 )
 
 var commonStatements = []string{
@@ -183,20 +186,30 @@ func Open(path string, options ...Option) (*gorm.DB, error) {
 		}
 	}
 
-	dbObj, err := gorm.Open(sqlite.Open(cfg.connectionString()), &gorm.Config{Logger: &logAdapter{
+	// the array table-valued function lets queries bind a whole slice as one parameter (see Array)
+	sqlDB, err := driver.Open(cfg.connectionString(), array.Register)
+	if err != nil {
+		return nil, fmt.Errorf("unable to connect to DB: %w", err)
+	}
+
+	dbObj, err := gorm.Open(gormlite.OpenDB(sqlDB), &gorm.Config{Logger: &logAdapter{
 		debug:         cfg.debug,
 		slowThreshold: 400 * time.Millisecond,
 	}})
 	if err != nil {
+		_ = sqlDB.Close()
 		return nil, fmt.Errorf("unable to connect to DB: %w", err)
+	}
+
+	if err := registerInArrayCallback(dbObj); err != nil {
+		_ = sqlDB.Close()
+		return nil, err
 	}
 
 	prepared, err := cfg.prepareDB(dbObj)
 	if err != nil {
 		// don't leave the file handle open (this blocks removing the file on windows)
-		if d, dbErr := dbObj.DB(); dbErr == nil {
-			_ = d.Close()
-		}
+		_ = sqlDB.Close()
 		return nil, err
 	}
 	return prepared, nil

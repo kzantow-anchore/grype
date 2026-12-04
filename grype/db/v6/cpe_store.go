@@ -150,43 +150,36 @@ func getCPEHandles[T cpeHandleStore]( // nolint:funlen
 	query = s.handlePreload(query, *config)
 
 	var models []T
-	var results []T
+	if err := query.Order(primaryKeyOrder).Find(&models).Error; err != nil {
+		return nil, fmt.Errorf("unable to fetch CPE records: %w", err)
+	}
+	count = len(models)
 
-	if err := query.FindInBatches(&results, batchSize, func(_ *gorm.DB, _ int) error {
-		if config.PreloadBlob {
-			var blobs []blobable
-			for i := range results {
-				blobs = append(blobs, any(results[i]).(blobable))
-			}
-			if err := s.blobStore.attachBlobValue(blobs...); err != nil {
-				return fmt.Errorf("unable to attach blobs: %w", err)
+	if config.PreloadBlob {
+		var blobs []blobable
+		for i := range models {
+			blobs = append(blobs, any(models[i]).(blobable))
+		}
+		if err := s.blobStore.attachBlobValue(blobs...); err != nil {
+			return nil, fmt.Errorf("unable to attach blobs: %w", err)
+		}
+	}
+
+	if config.PreloadVulnerability {
+		var vulns []blobable
+		for i := range models {
+			ch := any(models[i]).(cpeHandleAccessor).getCPEHandle()
+			if ch.Vulnerability != nil {
+				vulns = append(vulns, ch.Vulnerability)
 			}
 		}
-
-		if config.PreloadVulnerability {
-			var vulns []blobable
-			for i := range results {
-				ch := any(results[i]).(cpeHandleAccessor).getCPEHandle()
-				if ch.Vulnerability != nil {
-					vulns = append(vulns, ch.Vulnerability)
-				}
-			}
-			if err := s.blobStore.attachBlobValue(vulns...); err != nil {
-				return fmt.Errorf("unable to attach vulnerability blob: %w", err)
-			}
+		if err := s.blobStore.attachBlobValue(vulns...); err != nil {
+			return nil, fmt.Errorf("unable to attach vulnerability blob: %w", err)
 		}
+	}
 
-		models = append(models, results...)
-
-		count += len(results)
-
-		if config.Limit > 0 && len(models) >= config.Limit {
-			return ErrLimitReached
-		}
-
-		return nil
-	}).Error; err != nil {
-		return models, fmt.Errorf("unable to fetch CPE records: %w", err)
+	if config.Limit > 0 && len(models) >= config.Limit {
+		return models, fmt.Errorf("unable to fetch CPE records: %w", ErrLimitReached)
 	}
 
 	return models, nil
@@ -212,20 +205,17 @@ func (s *cpeStore) handleVulnerabilityOptions(query *gorm.DB, configs []Vulnerab
 }
 
 func (s *cpeStore) handlePreload(query *gorm.DB, config GetCPEOptions) *gorm.DB {
-	var limitArgs []any
+	// the limit applies to the records returned, not to the related records preloaded for them
 	if config.Limit > 0 {
 		query = query.Limit(config.Limit)
-		limitArgs = append(limitArgs, func(db *gorm.DB) *gorm.DB {
-			return db.Limit(config.Limit)
-		})
 	}
 
 	if config.PreloadCPE {
-		query = query.Preload("CPE", limitArgs...)
+		query = query.Preload("CPE")
 	}
 
 	if config.PreloadVulnerability {
-		query = query.Preload("Vulnerability", limitArgs...).Preload("Vulnerability.Provider", limitArgs...)
+		query = query.Preload("Vulnerability").Preload("Vulnerability.Provider")
 	}
 
 	return query
