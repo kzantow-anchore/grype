@@ -48,7 +48,7 @@ const (
 	//        architecture). The field's semantics are unchanged; the rename drops the rpm-
 	//        specific prefix because the value already lives in PackageQualifiers and can
 	//        carry any architecture string for future arch-scoped advisories.
-	// 6.1.8: Add ArchitectureAlias table (architecture_aliases). The architecture qualifier
+	// 6.1.8: Add ArchitectureAlias table (architecture_aliases). The vulnerability provider
 	//        reads it at match time to fold dialect arch spellings (e.g. "x86_64" <-> "amd64")
 	//        onto a canonical token. Older clients ignore the table; clients reading a DB built
 	//        before it existed fall back to the built-in default aliases.
@@ -62,10 +62,7 @@ const (
 	//         timestamp, exploitation, automatable, technicalImpact), one row per CVE and
 	//         source. Not surfaced in vulnerability.Metadata or scan output; readable only via
 	//         Reader.GetSsvcs.
-	// 6.1.11: Add LightwellBaseVersion field to PackageQualifiers (used by the OSV lightwell
-	//         strategy to scope Red Hat Lightwell advisories to the remediated build line they
-	//         cover; the lightwell runtime qualifier in pkg/qualifier/lightwell filters out
-	//         packages that aren't Lightwell builds of that line via the NAK pattern)
+	// 6.1.11: Add SearchRule table (search_rules): data-defined rules that rewrite how a package is searched
 )
 
 const (
@@ -96,6 +93,7 @@ type Reader interface {
 	AffectedCPEStoreReader
 	UnaffectedCPEStoreReader
 	ArchitectureAliasStoreReader
+	SearchRuleStoreReader
 	io.Closer
 	attachBlobValue(...blobable) error
 }

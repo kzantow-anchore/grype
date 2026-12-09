@@ -34,6 +34,8 @@ CREATE TABLE `packages` (`id` integer PRIMARY KEY AUTOINCREMENT,`ecosystem` text
 
 CREATE TABLE `providers` (`id` text,`version` text,`processor` text,`date_captured` datetime,`input_digest` text,PRIMARY KEY (`id`));
 
+CREATE TABLE `search_rules` (`action` text,`match_distro_name` text,`match_distro_version` text,`match_distro_channel` text,`match_ecosystem` text,`match_package_name` text,`exclude_package_name` text,`match_package_version` text,`exclude_package_version` text,`match_cpe_vendor` text,`exclude_cpe_vendor` text,`match_cpe_product` text,`exclude_cpe_product` text,`match_architecture` text,`exclude_architecture` text,`replacement_channel` text,`replacement_distro_name` text,`replacement_distro_version` text,`replacement_distro_label_version` text,`replacement_package_name` text,`replacement_ecosystem` text,`replacement_cpe_vendor` text,`replacement_cpe_product` text,`priority` integer,`applicable_client_db_schemas` text);
+
 CREATE TABLE `ssvc_handles` (`id` integer PRIMARY KEY AUTOINCREMENT,`cve` text NOT NULL,`source` text,`role` text,`version` text,`timestamp` datetime,`exploitation` text,`automatable` text,`technical_impact` text);
 
 CREATE TABLE `unaffected_cpe_handles` (`id` integer PRIMARY KEY AUTOINCREMENT,`vulnerability_id` integer NOT NULL,`cpe_id` integer,`blob_id` integer,CONSTRAINT `fk_unaffected_cpe_handles_cpe` FOREIGN KEY (`cpe_id`) REFERENCES `cpes`(`id`,CONSTRAINT `fk_unaffected_cpe_handles_vulnerability` FOREIGN KEY (`vulnerability_id`) REFERENCES `vulnerability_handles`(`id`);
