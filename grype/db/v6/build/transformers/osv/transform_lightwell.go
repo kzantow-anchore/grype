@@ -2,6 +2,7 @@ package osv
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -13,8 +14,8 @@ import (
 	"github.com/anchore/grype/grype/db/v6/build/transformers"
 	"github.com/anchore/grype/grype/db/v6/build/transformers/internal"
 	"github.com/anchore/grype/grype/db/v6/name"
-	"github.com/anchore/grype/grype/internal/lightwell"
 	"github.com/anchore/grype/internal/log"
+	"github.com/anchore/packageurl-go"
 	"github.com/anchore/syft/syft/pkg"
 )
 
@@ -32,21 +33,41 @@ import (
 //     vulnerability blob's Aliases and the UnaffectedPackageHandle CVEs, so the
 //     language matcher's NAK identity-match removes the upstream disclosure by
 //     its own GHSA ID as well as by CVE.
-//   - Ecosystem is "Red Hat Lightwell:<ecosystem>"; package names are the
-//     upstream coordinates (no prefix), so no name fanout is needed.
-//   - Each emitted package handle carries the LightwellBaseVersion qualifier.
-//     A record's unaffected range is open-ended (>= the remediated build), and
-//     Lightwell builds of a higher base version line order above it without
-//     necessarily carrying the fix, so the qualifier pins the record to its own
-//     line. It also keeps the record from clearing non-Lightwell builds.
-//   - The base version is derived from the remediated version's suffix rather
-//     than trusted from database_specific.lightwell.backport_base_version, which
-//     upstream has been observed to fill with the remediated version itself.
+//   - Records go in their own ecosystem (db.LightwellMavenEcosystem,
+//     db.LightwellPythonEcosystem), which only a Lightwell build searches (see
+//     db.KnownSearchRules), so a record never clears an ordinary upstream build.
+//     Package names are the upstream coordinates, normalized as the upstream
+//     ecosystem's are.
+//   - Each record covers one build line: the upstream release Lightwell
+//     backported into (6.0.3 for 6.0.3.rhlw-00001). OSV states the fix open
+//     ended, but each line is backported separately, so a later line orders
+//     above the fix without necessarily carrying it. Each unaffected range
+//     therefore ends below the line's numeric release with ".1" appended
+//     (>= 6.0.3.rhlw-00001, < 6.0.3.1): Maven and PEP 440 order every build of
+//     the line below that, and the next line (6.0.3.1-rhlw-*, 6.0.4.rhlw-*) at
+//     or above it.
+//   - The line comes from the fixed version's suffix rather than from
+//     database_specific.lightwell.backport_base_version, which spells the
+//     upstream release as upstream does (5.6, 32.0.0-jre) where the build's
+//     version pads and respells it (5.6.0.rhlw-00001, 32.0.0.jre-rhlw-00001).
 //   - ADVISORY-typed references point at the upstream CVE/GHSA pages, not at
 //     the Lightwell advisory, so refID stays empty.
 type lightwellStrategy struct{}
 
 const lightwellEcosystemPrefix = "Red Hat Lightwell:"
+
+var (
+	// lightwellBuild matches a Lightwell build's version, capturing the version it was built from. All of
+	// these shapes are published:
+	//
+	//   - Maven, dot separated:  6.0.3.rhlw-00001
+	//   - Maven, dash separated: 4.1.100.Final-rhlw-00001, 2.13.4.1-rhlw-00013
+	//   - PyPI local version:    3.0.1+rhlw.1
+	lightwellBuild = regexp.MustCompile(`(?i)^(.+)[.+-]rhlw[.-]\d+$`)
+
+	// lightwellRelease is the numeric release that leads a version (4.1.100 of 4.1.100.Final)
+	lightwellRelease = regexp.MustCompile(`^\d+(?:\.\d+)*`)
+)
 
 func (lightwellStrategy) Matches(id string) bool {
 	return strings.HasPrefix(id, "RHLW-")
@@ -100,39 +121,29 @@ func lightwellReferences(vuln unmarshal.OSVVulnerability) []db.Reference {
 func lightwellUnaffectedPackages(vuln unmarshal.OSVVulnerability, aliases []string) []db.UnaffectedPackageHandle {
 	var uphs []db.UnaffectedPackageHandle
 	for _, affected := range vuln.Affected {
-		ecosystem := affected.Package.Ecosystem
-		pkgType := lightwellPackageType(ecosystem)
-		if pkgType == "" {
-			log.WithFields("id", vuln.ID, "ecosystem", ecosystem, "package", affected.Package.Name).
-				Warn("lightwell record uses an unsupported ecosystem; skipping (add a case to lightwellPackageType to enable)")
-			continue
-		}
-
-		baseVersion := lightwellBaseVersion(affected)
-		if baseVersion == "" {
-			// without a base version line the record would clear every
-			// Lightwell build at or above the fix, across all lines
-			log.WithFields("id", vuln.ID, "package", affected.Package.Name).
-				Warn("lightwell record has no determinable base version; skipping")
+		ecosystem, pkgType := lightwellEcosystem(affected.Package.Ecosystem)
+		if ecosystem == "" {
+			log.WithFields("id", vuln.ID, "ecosystem", affected.Package.Ecosystem, "package", affected.Package.Name).
+				Warn("lightwell record uses an unsupported ecosystem; skipping (add a case to lightwellEcosystem to enable)")
 			continue
 		}
 
 		var ranges []db.Range
 		for _, r := range affected.Ranges {
-			ranges = append(ranges, getGrypeUnaffectedRangesFromRange(r, lightwellRangeType(pkgType))...)
+			ranges = append(ranges, lightwellUnaffectedRanges(vuln.ID, affected.Package.Name, r, lightwellRangeType(pkgType))...)
+		}
+		if len(ranges) == 0 {
+			continue
 		}
 
 		uphs = append(uphs, db.UnaffectedPackageHandle{
 			Package: &db.Package{
-				Ecosystem: pkgType.String(),
+				Ecosystem: ecosystem,
 				Name:      name.Normalize(affected.Package.Name, pkgType),
 			},
 			BlobValue: &db.PackageBlob{
 				CVEs:   aliases,
 				Ranges: ranges,
-				Qualifiers: &db.PackageQualifiers{
-					LightwellBaseVersion: &baseVersion,
-				},
 			},
 		})
 	}
@@ -140,22 +151,62 @@ func lightwellUnaffectedPackages(vuln unmarshal.OSVVulnerability, aliases []stri
 	return uphs
 }
 
-// lightwellPackageType resolves the grype package type from the scoped
-// "Red Hat Lightwell:<ecosystem>" string. Records don't consistently carry a
-// PURL qualifier set we could rely on instead, and a non-prefixed ecosystem on
-// an RHLW-* record is upstream drift we want surfaced, not coerced.
-func lightwellPackageType(ecosystem string) pkg.Type {
-	rest, ok := strings.CutPrefix(ecosystem, lightwellEcosystemPrefix)
-	if !ok {
+// lightwellUnaffectedRanges returns a range per fix of r, from the fixed build to the end of its line
+// (e.g. ">= 6.0.3.rhlw-00002, < 6.0.3.1"). A fix that is not a Lightwell build names no line, so it is
+// skipped: open ended, it would clear the builds of every later line.
+func lightwellUnaffectedRanges(id, pkgName string, r osvmodel.Range, rangeType string) []db.Range {
+	fixByVersion := extractFixAvailability(r)
+	var ranges []db.Range
+	for _, e := range r.Events {
+		if e.Fixed == "" {
+			continue
+		}
+		end := lightwellLineEnd(e.Fixed)
+		if end == "" {
+			log.WithFields("id", id, "package", pkgName, "fixed", e.Fixed).
+				Warn("lightwell record has a fix that is not a lightwell build; skipping")
+			continue
+		}
+		rng := createUnaffectedRange(e.Fixed, fixByVersion, rangeType)
+		rng.Version.Constraint = fmt.Sprintf(">= %s, < %s", e.Fixed, end)
+		ranges = append(ranges, rng)
+	}
+	return ranges
+}
+
+// lightwellLineEnd returns the first version past the build line of a Lightwell build: the numeric
+// release of the version it was built from, with ".1" appended (6.0.3.rhlw-00001 -> 6.0.3.1,
+// 4.1.100.Final-rhlw-00001 -> 4.1.100.1, 3.0.1+rhlw.1 -> 3.0.1.1). It is "" for a version that is not a
+// Lightwell build. The qualifier is left out because Maven orders 4.1.100.Final.1 below the line's builds.
+func lightwellLineEnd(version string) string {
+	m := lightwellBuild.FindStringSubmatch(version)
+	if m == nil {
 		return ""
 	}
-	switch strings.ToLower(rest) {
-	case "maven":
-		return pkg.JavaPkg
-	case "pypi":
-		return pkg.PythonPkg
+	release := lightwellRelease.FindString(m[1])
+	if release == "" {
+		return ""
 	}
-	return ""
+	return release + ".1"
+}
+
+// lightwellEcosystem resolves the DB ecosystem and upstream package type from
+// the scoped "Red Hat Lightwell:<ecosystem>" string. Records don't
+// consistently carry a PURL qualifier set we could rely on instead, and a
+// non-prefixed ecosystem on an RHLW-* record is upstream drift we want
+// surfaced, not coerced.
+func lightwellEcosystem(ecosystem string) (string, pkg.Type) {
+	rest, ok := strings.CutPrefix(ecosystem, lightwellEcosystemPrefix)
+	if !ok {
+		return "", ""
+	}
+	switch strings.ToLower(rest) {
+	case packageurl.TypeMaven:
+		return db.LightwellMavenEcosystem, pkg.JavaPkg
+	case packageurl.TypePyPi:
+		return db.LightwellPythonEcosystem, pkg.PythonPkg
+	}
+	return "", ""
 }
 
 // lightwellRangeType maps to the version format of the package's ecosystem.
@@ -169,27 +220,4 @@ func lightwellRangeType(pkgType pkg.Type) string {
 		return "python"
 	}
 	return "unknown"
-}
-
-// lightwellBaseVersion returns the upstream version the affected package's
-// remediated build line was backported from, preferring the suffix of the
-// fixed version over database_specific.lightwell.backport_base_version.
-func lightwellBaseVersion(affected osvmodel.Affected) string {
-	for _, r := range affected.Ranges {
-		for _, e := range r.Events {
-			if base, ok := lightwell.BaseVersion(e.Fixed); ok {
-				return base
-			}
-		}
-	}
-
-	lw, ok := affected.DatabaseSpecific["lightwell"].(map[string]any)
-	if !ok {
-		return ""
-	}
-	base, _ := lw["backport_base_version"].(string)
-	if stripped, ok := lightwell.BaseVersion(base); ok {
-		return stripped
-	}
-	return base
 }

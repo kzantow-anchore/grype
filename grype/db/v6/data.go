@@ -135,8 +135,23 @@ const (
 	// lazy wildcard so the group binds the first dist tag (`1.2-3.fc31.fc43` -> fc31)
 	fedoraDistTag = `.*?\.fc(?P<fedora>\d+)(?:[._~-].*)?`
 
+	// a Red Hat Lightwell Maven build: an upstream version with a `rhlw-<build>` qualifier, appended
+	// with `.` or, after an upstream qualifier, `-` (`6.0.3.rhlw-00001`, `4.1.100.Final-rhlw-00001`)
+	lightwellMavenBuild = `.+[.-]rhlw-\d+`
+
+	// a Red Hat Lightwell PyPI build: an upstream version with a PEP 440 local version label
+	// `+rhlw.<build>` (`3.0.1+rhlw.1`)
+	lightwellPythonBuild = `.+\+rhlw\.\d+`
+
 	// 6.1.11 introduced search rules; the rules seeded into a DB are those for clients from it on
 	afterSearchRules = ">= 6.1.11"
+)
+
+// The ecosystems of Red Hat Lightwell's records for its builds of Maven and PyPI packages, kept apart
+// from the upstream rows: only a Lightwell build searches them (see KnownSearchRules).
+const (
+	LightwellMavenEcosystem  = "lightwell:maven"
+	LightwellPythonEcosystem = "lightwell:python"
 )
 
 // rapidfortRPMDistros are the RapidFort rpm distros, each with the dist tag of its own releases' builds
@@ -225,6 +240,13 @@ func KnownSearchRules() []SearchRule {
 		// rapidfort-alpine data is complete, so its packages are not searched by CPE
 		{Action: SearchRuleDrop, ApplicableClientDBSchemas: afterSearchRules, MatchDistroName: rapidfortAlpineDistro,
 			MatchDistroVersion: publishedReleases(rapidfortAlpineReleases), MatchEcosystem: apkEcosystem, MatchCPEProduct: `.*`},
+
+		// a Lightwell build backports fixes into an upstream version, so the upstream records still apply to
+		// it; Lightwell's records (NAKs) outrank and clear those it fixes
+		{Action: SearchRuleAdd, ApplicableClientDBSchemas: afterSearchRules, MatchEcosystem: string(pkg.JavaPkg),
+			MatchPackageVersion: lightwellMavenBuild, ReplacementEcosystem: LightwellMavenEcosystem, Priority: highPriority},
+		{Action: SearchRuleAdd, ApplicableClientDBSchemas: afterSearchRules, MatchEcosystem: string(pkg.PythonPkg),
+			MatchPackageVersion: lightwellPythonBuild, ReplacementEcosystem: LightwellPythonEcosystem, Priority: highPriority},
 	}...)
 }
 

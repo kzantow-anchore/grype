@@ -1,0 +1,6 @@
+auto-generate: false
+extractions:
+    github:
+        - github:python/ghsa-4vvm-4w3v-6mr8
+    lightwell:
+        - rhlw-2026-821eaab8409c2a61
